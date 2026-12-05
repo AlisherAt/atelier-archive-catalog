@@ -42,9 +42,11 @@ STORES = (
     Store("EF Collection", "www.efcollection.com", "США", "US", "USD", "EF Collection", "final-sale"),
     Store("PDPAOLA Outlet", "www.pdpaola.com", "Европа", "ES", "EUR", "PDPAOLA", "outlet"),
     Store("COVERCHORD", "coverchord.com", "Япония", "JP", "JPY"),
+    Store("Okayama Denim", "www.okayamadenim.com", "Япония", "JP", "USD"),
     Store("HYEIN SEO", "hyeinseo.com", "Корея", "KR", "KRW", "HYEIN SEO"),
     Store("POST ARCHIVE FACTION", "postarchivefaction.com", "Корея", "KR", "KRW", "POST ARCHIVE FACTION"),
     Store("6pm", "www.6pm.com", "США", "US", "USD"),
+    Store("29CM · The Barnnet", "www.29cm.co.kr", "Корея", "KR", "KRW", "The Barnnet"),
 )
 
 PATTERNS = {
@@ -138,7 +140,7 @@ class ShopClient:
 
 
 def category_for(item):
-    title = str(item["title"])
+    title = str(item["title"]).replace("_", " ")
     if EXCLUDE.search(str(item.get("product_type", ""))) or EXCLUDE.search(title):
         return None
     tags = item.get("tags") or []
@@ -260,12 +262,76 @@ def sixpm_offers(client, store):
     return rows
 
 
+def barnnet_offer(page, store, sku):
+    # The brand publishes its Korean business registration on thebarnnet.com/shopinfo/contact.html.
+    # Recheck the actual seller disclosure on EVERY marketplace listing.
+    visible = re.sub(r"<[^>]+>", " ", page.partition("<script>self.__next")[0])
+    if not re.search(r"판매자정보\s+상호명\s+주식회사 더바넷\s+사업자등록번호\s+4848802179\b", visible):
+        return None
+    schemas = [json.loads(t) for t in re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.S)]
+    product = next((p for p in schemas if isinstance(p, dict) and p.get("@type") == "Product" and str(p.get("sku")) == sku), {})
+    quote_data = product.get("offers", {})
+    old = quote_data.get("priceSpecification", {})
+    if (product.get("brand", {}).get("@id") != "urn:29cm:brand:76630" or
+            quote_data.get("availability") != "https://schema.org/InStock" or
+            quote_data.get("priceCurrency") != "KRW" or old.get("priceCurrency") != "KRW" or
+            old.get("priceType") != "https://schema.org/StrikethroughPrice"):
+        return None
+    # Read the public product page's serialized option list and its per-option price policy.
+    fragments = {}
+    for payload in re.findall(r'self\.__next_f\.push\((\[1,"(?:[^"\\]|\\.)*"\])\)', page):
+        for line in json.loads(payload)[1].splitlines():
+            key, _, content = line.partition(":")
+            if re.fullmatch("[0-9a-f]+", key) and content.startswith(("{", "[")):
+                try:
+                    fragments["$" + key] = json.loads(content)
+                except ValueError:
+                    continue
+    item = next((v for v in fragments.values() if isinstance(v,dict) and str(v.get("itemNo")) == sku and "sellPrice" in v), {})
+    price, original = quote_data["price"], old["price"]
+    if (item.get("isMembersOnly") is not False or item.get("hasVisibleOptionExtraPrice") is not False or
+            item.get("visibleMaxExtraPrice") != 0 or item.get("visibleMinExtraPrice") != 0 or
+            (price, original) != (item.get("sellPrice"), item.get("consumerPrice")) or not 0 < price < original):
+        return None
+    relation = fragments.get(item.get("relationItemGroup"), {})
+    options = [fragments.get(ref,{}) for ref in fragments.get(relation.get("options"), [])]
+    sizes = [o["optionItemValue"] for o in options if o.get("optionStatusTypeName") == "ON_STOCK"
+             and o.get("isSoldOut") is False and o.get("isVisible") is True and o.get("optionItemName","").lower() == "size"]
+    category = category_for({"title":product["name"]})
+    image = next((i["contentUrl"] for i in product.get("image", []) if i.get("contentUrl","").startswith("https://img.29cm.co.kr/item/")), "")
+    if not sizes or not image or not category:
+        return None
+    return dict(id="29cm-" + sku, title=unescape(product["name"]), brand=store.own_brand, category=category,
+                region=store.region, store=store.name, sourceUrl=f"https://{store.domain}/products/{sku}",
+                image=image, price=price, originalPrice=original, currency="KRW", sizes=list(dict.fromkeys(sizes)))
+
+
+def barnnet_offers(client, store):
+    landing = client.read("/")
+    featured = re.findall(r'href="https://www\.29cm\.co\.kr/product/catalog/(\d+)"', landing)
+    # Include previously reviewed items while they remain on sale, plus new editorial picks.
+    candidates = dict.fromkeys(["4383656", "4383655", "4383652", *featured])
+    rows = []
+    for sku in list(candidates)[:8]:
+        try:
+            page = client.read("/product/catalog/" + sku)
+        except HTTPError as err:
+            if err.code in (404, 410):
+                continue
+            raise
+        row = barnnet_offer(page, store, sku)
+        if row:
+            rows.append(row)
+    return rows
+
+
 def collect_store(store):
     report = dict(store=store.name, region=store.region, count=0, ok=False)
     try:
         client = ShopClient(store)
-        if store.domain == "www.6pm.com":
-            rows = sixpm_offers(client, store)
+        custom = {"www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers}
+        if store.domain in custom:
+            rows = custom[store.domain](client, store)
             report.update(ok=True, count=len(rows))
             return rows, report
         metadata = json.loads(client.read("/meta.json", 1_000_000))
