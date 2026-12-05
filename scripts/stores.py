@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from html import unescape
+import gzip
 import json
 from pathlib import Path
 import re
 from time import monotonic, sleep
 from urllib.error import HTTPError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 
@@ -29,6 +30,7 @@ class Store:
     country: str
     currency: str
     own_brand: str = ""
+    sale_tag: str = ""
 
 
 # Metadata country and base currency are checked on every run.
@@ -37,11 +39,12 @@ STORES = (
     Store("Slam Jam", "slamjam.com", "Европа", "IT", "EUR"),
     Store("UNDEFEATED", "undefeated.com", "США", "US", "USD"),
     Store("John Elliott", "www.johnelliott.com", "США", "US", "USD"),
-    Store("Aurate New York", "auratenewyork.com", "США", "US", "USD", "Aurate New York"),
+    Store("EF Collection", "www.efcollection.com", "США", "US", "USD", "EF Collection", "final-sale"),
+    Store("PDPAOLA Outlet", "www.pdpaola.com", "Европа", "ES", "EUR", "PDPAOLA", "outlet"),
     Store("COVERCHORD", "coverchord.com", "Япония", "JP", "JPY"),
     Store("HYEIN SEO", "hyeinseo.com", "Корея", "KR", "KRW", "HYEIN SEO"),
     Store("POST ARCHIVE FACTION", "postarchivefaction.com", "Корея", "KR", "KRW", "POST ARCHIVE FACTION"),
-    Store("ETA SEOUL", "etaseoul.com", "Корея", "KR", "USD"),
+    Store("6pm", "www.6pm.com", "США", "US", "USD"),
 )
 
 PATTERNS = {
@@ -108,14 +111,27 @@ class ShopClient:
                 if self.delay > 30:
                     raise ValueError("crawl-delay exceeds collection window")
 
-    def read(self, path, limit=MAX_BYTES):
+    def read(self, path, limit=MAX_BYTES, redirects=0):
         if not allowed(self.rules, path):
             raise ValueError("robots.txt disallows this endpoint")
         sleep(max(0, self.last_request + self.delay - monotonic()))
         self.last_request = monotonic()
         req = Request(self.root + path, headers={"User-Agent": AGENT + "/1.0", "Accept-Encoding": "identity"})
-        with self.opener.open(req, timeout=22) as result:
-            body = result.read(limit + 1)
+        try:
+            result = self.opener.open(req, timeout=22)
+        except HTTPError as err:
+            if err.code not in (301, 302, 303, 307, 308) or redirects >= 3:
+                raise
+            location = urlsplit(urljoin(req.full_url, err.headers.get("Location", "")))
+            if location.scheme != "https" or location.netloc != urlsplit(self.root).netloc:
+                raise ValueError("unexpected storefront redirect") from err
+            return self.read(location.path + ("?" + location.query if location.query else ""), limit, redirects + 1)
+        with result:
+            if result.headers.get("Content-Encoding", "").lower() == "gzip":
+                with gzip.GzipFile(fileobj=result) as decoded:
+                    body = decoded.read(limit + 1)
+            else:
+                body = result.read(limit + 1)
         if len(body) > limit:
             raise ValueError("catalog response exceeds byte budget")
         return body.decode("utf-8-sig")
@@ -144,6 +160,8 @@ def safe_image(value, domain):
 
 
 def product_offers(store, item):
+    if store.sale_tag and store.sale_tag not in {str(t).lower() for t in (item.get("tags") or [])}:
+        return []
     category = category_for(item)
     brand = store.own_brand or str(item.get("vendor") or "").strip()
     if not category or not brand or brand.lower() in {"vendor", "unknown", "no brand", "unbranded", "default vendor"}:
@@ -189,10 +207,67 @@ def product_offers(store, item):
     return list(groups.values())
 
 
+def sixpm_offers(client, store):
+    """Use listed product links, then read the exact stock-level prices on each page."""
+    landing = client.read("/")
+    links = {}
+    for text in re.findall(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', landing, re.S | re.I):
+        product = json.loads(text)
+        if not isinstance(product, dict) or product.get("@type") != "Product":
+            continue
+        offer = product.get("offers", {})
+        path = offer.get("url", "") if isinstance(offer, dict) else ""
+        if re.fullmatch(r"/p/[\w-]+/product/(\d+)/color/\d+", path):
+            links.setdefault(product.get("sku"), path)
+    if not links:
+        raise ValueError("no product links in public 6pm feed")
+    rows = []
+    for path in list(links.values())[:8]:
+        page = client.read(path)
+        marker = "window.__INITIAL_STATE__ = "
+        if marker not in page:
+            raise ValueError("6pm page data format changed")
+        detail = json.JSONDecoder().raw_decode(page.split(marker, 1)[1])[0]["product"].get("detail") or {}
+        category = category_for({"title": detail.get("productName", ""), "product_type": detail.get("defaultProductType", "")})
+        brand, title = detail.get("brandName"), detail.get("productName")
+        if not category or not brand or not title:
+            continue
+        for style in detail.get("styles", []):
+            if style.get("onSale") != "true" or not re.fullmatch(r"[A-Za-z0-9_-]+",style.get("imageId") or ""):
+                continue
+            if not re.fullmatch(r"/product/\d+/color/\d+", style.get("productUrl", "")):
+                continue
+            source_url = client.root + style["productUrl"]
+            prices = {}
+            for stock in style.get("stocks", []):
+                if int(stock.get("onHand") or 0) < 1 or not stock.get("size"):
+                    continue
+                amounts = [str(stock.get(key, "")).replace(",", "") for key in ("price", "originalPrice")]
+                if not all(re.fullmatch(r"\$\d+(?:\.\d{1,2})?", value) for value in amounts):
+                    continue
+                price, original = map(lambda s: float(s[1:]), amounts)
+                if not 0 < price < original:
+                    continue
+                label = " / ".join(str(v) for v in (stock["size"], stock.get("width")) if v)
+                prices.setdefault((price, original), []).append(label)
+            if not prices:
+                continue
+            (price, original), sizes = min(prices.items(), key=lambda x:x[0][0] / x[0][1])
+            rows.append(dict(id="sixpm-" + str(style["styleId"]), title=title + " · " + style["color"],
+                             brand=brand, category=category, region=store.region, store=store.name,
+                             sourceUrl=source_url, image=f"https://m.media-amazon.com/images/I/{style['imageId']}._AC_SR768,1024_.jpg",
+                             currency="USD", price=price, originalPrice=original, sizes=list(dict.fromkeys(sizes))))
+    return rows
+
+
 def collect_store(store):
     report = dict(store=store.name, region=store.region, count=0, ok=False)
     try:
         client = ShopClient(store)
+        if store.domain == "www.6pm.com":
+            rows = sixpm_offers(client, store)
+            report.update(ok=True, count=len(rows))
+            return rows, report
         metadata = json.loads(client.read("/meta.json", 1_000_000))
         if (metadata.get("domain"), metadata.get("country"), metadata.get("currency")) != (store.domain, store.country, store.currency):
             raise ValueError("store market or currency has changed")
