@@ -161,6 +161,109 @@ def safe_image(value, domain):
     return ""
 
 
+def identity(*parts):
+    text = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    return sha256(text.encode()).hexdigest()[:20]
+
+
+def plain(text):
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", str(text or ""))).split())
+
+
+def tag_value(tags, prefix):
+    return next((t[len(prefix):].strip() for t in tags if t.startswith(prefix)), "")
+
+
+SPEC_LABELS = {
+    "stones": "Вставка", "stone": "Вставка", "stones diameter": "Диаметр камня",
+    "stone measurement": "Размер камня", "pendant measurements": "Размер подвески",
+    "chain length": "Длина цепочки", "chain thickness": "Толщина цепочки", "weight": "Вес",
+    "number of diamonds": "Количество бриллиантов", "total carat weight": "Общий вес в каратах",
+    "diamonds dimension": "Размер бриллиантов", "height": "Высота", "width": "Ширина",
+    "material": "Материал", "plating": "Покрытие",
+}
+TEXT_VALUES = {
+    "white zirconia": "Белый фианит", "olive green zirconia": "Оливково-зелёный фианит",
+    "textil": "Текстиль", "gummi": "Резина", "leder": "Кожа",
+    "sterling-silver": "Серебро 925 пробы", "18k-white-gold": "Белое золото 18 карат",
+}
+
+
+def spec_value(value):
+    value = plain(value).strip(": ")
+    value = TEXT_VALUES.get(value.lower(), value)
+    value = re.sub(r"^Adjustable clasp from ([\d.]+) to ([\d.]+)", r"\1–\2", value, flags=re.I)
+    return re.sub(r"(?<=\d)\s*(mm|cm|g)\b", lambda m: " " + {"mm":"мм", "cm":"см", "g":"г"}[m[1]], value)
+
+
+def shop_attributes(item, domain):
+    tags = item.get("tags") or []
+    body = item.get("body_html") or ""
+    attributes = {}
+    for prefix, label in (("Upper:", "Материал верха"), ("Outsole:", "Подошва"), ("Lining:", "Подкладка"),
+                          ("composition_", "Материал"), ("made-in_", "Страна производства")):
+        value = tag_value(tags, prefix)
+        if value:
+            attributes[label] = spec_value(value)
+    if domain == "www.pdpaola.com":
+        material = tag_value(tags, "filter-material-")
+        if material.lower() == "sterling-silver-18k-gold-plating":
+            attributes.update({"Материал": "Серебро 925 пробы", "Покрытие": "Золото 18 карат"})
+        elif material:
+            attributes["Материал"] = TEXT_VALUES.get(material.lower(), material.replace("-", " "))
+        elif "18K-solid-white-gold" in tags:
+            attributes["Материал"] = "Белое золото 18 карат"
+        for li in re.findall(r"<li\b[^>]*>(.*?)</li>", body, re.I | re.S):
+            label, _, value = plain(li).partition(":")
+            if label.lower() in SPEC_LABELS and value.strip(": "):
+                attributes[SPEC_LABELS[label.lower()]] = spec_value(value)
+    if domain == "hyeinseo.com":
+        material = re.search(r"\bMaterial\s*:\s*([^<]+)", body, re.I)
+        if material:
+            attributes["Материал"] = plain(material[1])
+    if domain == "www.johnelliott.com":
+        # Composition is a distinct line, not the model's fit/size description.
+        lines = [plain(s).strip(". ") for s in re.split(r"<br\s*/?>|</p>", body, flags=re.I)]
+        for line in lines:
+            if re.fullmatch(r"[\d.,\s%a-z/A-Z&()-]{3,170}", line) and re.match(r"^\d+(?:\.\d+)?%", line):
+                attributes["Материал"] = line
+        country = re.search(r"\bMade in ([A-Z][A-Za-z -]{1,50})\.", plain(body))
+        if country:
+            attributes["Страна производства"] = country[1]
+    return attributes
+
+
+def model_info(store, product, brand):
+    name = plain(product["title"])
+    tags = product.get("tags") or []
+    model_key = str(product["id"])
+    color = ""
+    if store.domain == "undefeated.com" and " - " in name:
+        name, color = name.rsplit(" - ", 1)
+        model_key = name.casefold() + "/" + str(product.get("product_type", ""))
+    elif store.domain == "www.johnelliott.com":
+        color = next((o["values"][0] for o in product.get("options",[]) if o["name"].lower() == "color" and len(o["values"]) == 1), "")
+        if color and name.casefold().endswith(" / " + color.casefold()):
+            name = name[:-len(color)-3].strip()
+            model_key = name.casefold() + "/" + str(product.get("product_type", ""))
+    elif store.domain == "www.asphaltgold.com":
+        connection = tag_value(tags, "Connection:")
+        if connection:
+            model_key = "/".join((connection, tag_value(tags, "Gender:"), str(product.get("product_type", ""))))
+    return name, identity(store.domain, brand, model_key), color
+
+
+def hyein_article(product):
+    # Same manufacturer article and colour suffix on every size SKU, e.g. SS26-SK2K-0/1.
+    parsed = [re.fullmatch(r"([A-Z]{2}\d{2}-[A-Z]+\d+)([A-Z]+)-[\d/]+", str(v.get("sku") or ""))
+              for v in product.get("variants", [])]
+    if parsed and all(parsed):
+        articles = {(m[1], m[1] + m[2]) for m in parsed}
+        if len(articles) == 1:
+            return articles.pop()
+    return "", ""
+
+
 def product_offers(store, item):
     if store.sale_tag and store.sale_tag not in {str(t).lower() for t in (item.get("tags") or [])}:
         return []
@@ -175,11 +278,22 @@ def product_offers(store, item):
     if not default_image:
         return []
     title = unescape(item["title"]).strip()
-    size_positions = {int(opt["position"]) for opt in item.get("options", []) if re.search(r"size|サイズ|사이즈|talla|taille|größe", opt["name"], re.I)}
+    options = {int(o["position"]): o for o in item.get("options", [])}
+    size_positions = {i for i, opt in options.items() if re.search(r"size|サイズ|사이즈|talla|taille|größe", opt["name"], re.I)}
+    model_name, group_id, title_color = model_info(store, item, brand)
+    base_attributes = shop_attributes(item, store.domain)
+    article = ""
+    if store.domain == "hyeinseo.com":
+        family, article = hyein_article(item)
+        if article:
+            group_id = identity(store.domain, brand, model_name, family)
+            base_attributes["Артикул"] = article
+    option_labels = {"color":"Цвет", "colour":"Цвет", "カラー":"Цвет", "metal":"Материал",
+                     "material":"Материал", "style":"Исполнение", "length":"Длина", "option":"Вариант", "width":"Ширина"}
+    various_looks = any(i not in size_positions and len(o.get("values", [])) > 1 for i,o in options.items())
+    images_by_id = {variant: img["src"] for img in images if img.get("src") for variant in (img.get("variant_ids") or [])}
     groups = {}
     for v in item.get("variants", []):
-        if v.get("available") is not True:
-            continue
         try:
             price, original = (Decimal(str(v[k])) for k in ("price", "compare_at_price"))
         except (InvalidOperation, TypeError, KeyError):
@@ -187,26 +301,55 @@ def product_offers(store, item):
         if not (price.is_finite() and original.is_finite() and 0 < price < original):
             continue
         sizes, choices = [], []
+        attributes = dict(base_attributes)
+        if title_color:
+            attributes["Цвет"] = title_color
         for idx in (1, 2, 3):
             value = unescape(str(v.get(f"option{idx}") or "")).strip()
             if not value or value.lower() in {"default title", "-", title.lower()}:
                 continue
             (sizes if idx in size_positions else choices).append(value)
+            if idx not in size_positions:
+                name = options.get(idx, {}).get("name", "").lower()
+                attributes[option_labels.get(name, "Вариант")] = value
+                if store.domain == "www.efcollection.com" and re.fullmatch(r"\d+k (?:yellow|white|rose) gold", value, re.I):
+                    attributes["Материал"] = value
         label = " / ".join(sizes) or "Один размер"
         key = (tuple(choices), price, original)
+        vid = str(v["id"])
+        alias = sha256((store.domain + ":" + str(item["id"]) + ":" + " / ".join(choices) + ":" + vid).encode()).hexdigest()[:20]
         if key not in groups:
-            vid = str(v["id"])
-            featured = next((img.get("src", "") for img in images if v["id"] in (img.get("variant_ids") or [])), "")
-            digest = sha256((store.domain + ":" + str(item["id"]) + ":" + " / ".join(choices) + ":" + vid).encode()).hexdigest()[:20]
-            groups[key] = dict(id=digest, title=title + (" · " + " / ".join(choices) if choices else ""),
-                               brand=brand, category=category, region=store.region, store=store.name,
-                               sourceUrl=source_url + "?variant=" + vid, image=safe_image(featured, store.domain) or default_image,
-                               currency=store.currency, price=float(price), originalPrice=float(original), sizes=[], variantUrls={})
+            variant_label = " / ".join(choices) or title_color or article
+            groups[key] = dict(title=model_name + (" · " + variant_label if variant_label else ""),
+                               groupId=group_id, modelName=model_name, variantLabel=variant_label,
+                               attributes=attributes, brand=brand, category=category, region=store.region, store=store.name,
+                               image="", currency=store.currency, price=float(price), originalPrice=float(original),
+                               sizes=[], variantUrls={}, legacyIds=[], allIds=[])
         group = groups[key]
+        group["allIds"].append(vid)
+        group["legacyIds"].append(alias)
+        featured = (v.get("featured_image") or {}).get("src") or images_by_id.get(v["id"], "")
+        if not group["image"]:
+            group["image"] = safe_image(featured, store.domain)
+        if v.get("available") is not True:
+            continue
         if label not in group["variantUrls"]:
             group["sizes"].append(label)
             group["variantUrls"][label] = source_url + "?variant=" + str(v["id"])
-    return list(groups.values())
+    rows = []
+    for (choices, _, _), group in groups.items():
+        if not group["sizes"]:
+            continue
+        # A stable colour ID survives size stock changes. Split genuinely different price
+        # tiers by their member variants, without making the amount part of their identity.
+        all_ids = group.pop("allIds")
+        tier = sorted(all_ids) if sum(other[0] == choices for other in groups) > 1 else []
+        group["id"] = identity(store.domain, item["id"], choices, tier)
+        group["sourceUrl"] = next(iter(group["variantUrls"].values()))
+        group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
+        group["image"] = group["image"] or default_image
+        rows.append(group)
+    return rows
 
 
 def sixpm_offers(client, store):
@@ -242,7 +385,7 @@ def sixpm_offers(client, store):
             source_url = client.root + style["productUrl"]
             prices = {}
             for stock in style.get("stocks", []):
-                if int(stock.get("onHand") or 0) < 1 or not stock.get("size"):
+                if not stock.get("size"):
                     continue
                 amounts = [str(stock.get(key, "")).replace(",", "") for key in ("price", "originalPrice")]
                 if not all(re.fullmatch(r"\$\d+(?:\.\d{1,2})?", value) for value in amounts):
@@ -251,14 +394,28 @@ def sixpm_offers(client, store):
                 if not 0 < price < original:
                     continue
                 label = " / ".join(str(v) for v in (stock["size"], stock.get("width")) if v)
-                prices.setdefault((price, original), []).append(label)
-            if not prices:
-                continue
-            (price, original), sizes = min(prices.items(), key=lambda x:x[0][0] / x[0][1])
-            rows.append(dict(id="sixpm-" + str(style["styleId"]), title=title + " · " + style["color"],
-                             brand=brand, category=category, region=store.region, store=store.name,
-                             sourceUrl=source_url, image=f"https://m.media-amazon.com/images/I/{style['imageId']}._AC_SR768,1024_.jpg",
-                             currency="USD", price=price, originalPrice=original, sizes=list(dict.fromkeys(sizes))))
+                tier = prices.setdefault((price, original), {"members": [], "sizes": []})
+                tier["members"].append(stock["stockId"])
+                if int(stock.get("onHand") or 0) > 0:
+                    tier["sizes"].append(label)
+            attributes = {"Цвет": style["color"]}
+            fields = {"Closures":"Застёжка", "Heel Style":"Форма каблука", "Upper Material":"Материал верха",
+                      "Material":"Материал", "Toe Style":"Форма носка", "Heel Height":"Высота каблука"}
+            for field in style.get("taxonomyAttributes", []):
+                if field.get("name") in fields and field.get("value"):
+                    attributes[fields[field["name"]]] = plain(field["value"])
+            for (price, original), tier in prices.items():
+                sizes = list(dict.fromkeys(tier["sizes"]))
+                if not sizes:
+                    continue
+                legacy = "sixpm-" + str(style["styleId"])
+                offer_id = identity(legacy, sorted(tier["members"])) if len(prices) > 1 else legacy
+                rows.append(dict(id=offer_id, legacyIds=[legacy], title=title + " · " + style["color"],
+                                 modelName=title, groupId="sixpm-model-" + str(detail["productId"]),
+                                 variantLabel=style["color"], attributes=attributes, imageScope="variant",
+                                 brand=brand, category=category, region=store.region, store=store.name,
+                                 sourceUrl=source_url, image=f"https://m.media-amazon.com/images/I/{style['imageId']}._AC_SR768,1024_.jpg",
+                                 currency="USD", price=price, originalPrice=original, sizes=sizes))
     return rows
 
 
@@ -301,7 +458,23 @@ def barnnet_offer(page, store, sku):
     image = next((i["contentUrl"] for i in product.get("image", []) if i.get("contentUrl","").startswith("https://img.29cm.co.kr/item/")), "")
     if not sizes or not image or not category:
         return None
+    attributes = {}
+    fields = {"제품 소재":"Материал", "색상":"Цвет", "제조국":"Страна производства", "세탁방법 및 취급시 주의사항":"Уход"}
+    for ref in fragments.get(item.get("itemDetailsList"), []):
+        field = fragments.get(ref,{})
+        label = fields.get(field.get("itemDetailsTitles"))
+        value = plain(field.get("itemDetailsValue"))
+        if label and value and "상세페이지" not in value and len(value) <= 200:
+            attributes[label] = value
+    color = attributes.get("Цвет", "")
+    name = re.sub(r"^\[혜진 PICK\]\s*", "", plain(product["name"]))
+    group_key = sku
+    if color and name.casefold().endswith("_" + color.casefold()):
+        name = name[:-len(color)-1].strip()
+        group_key = name.casefold()
     return dict(id="29cm-" + sku, title=unescape(product["name"]), brand=store.own_brand, category=category,
+                groupId=identity(store.domain, store.own_brand, group_key), modelName=name, variantLabel=color,
+                attributes=attributes, legacyIds=[], imageScope="variant",
                 region=store.region, store=store.name, sourceUrl=f"https://{store.domain}/products/{sku}",
                 image=image, price=price, originalPrice=original, currency="KRW", sizes=list(dict.fromkeys(sizes)))
 
@@ -348,12 +521,10 @@ def collect_store(store):
                     items[offer["id"]] = offer
             if len(products) < PAGE_SIZE:
                 break
-        # Keep one material/colour at each model's best available discount.
+        # Budget models, not colours: every discounted variant of a selected model survives.
         ranked = sorted(items.values(), key=lambda offer: (offer["price"] / offer["originalPrice"], -len(offer["sizes"])))
-        picked = {}
-        for offer in ranked:
-            picked.setdefault(offer["sourceUrl"].partition("?")[0], offer)
-        values = list(picked.values())[:60]
+        picked = set(list(dict.fromkeys(offer["groupId"] for offer in ranked))[:60])
+        values = [offer for offer in ranked if offer["groupId"] in picked]
         report.update(ok=True, count=len(values))
         return values, report
     except (OSError, ValueError, TypeError, KeyError, UnicodeError) as err:
