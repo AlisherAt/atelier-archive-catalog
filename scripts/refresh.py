@@ -21,6 +21,7 @@ def https(value):
 
 def build(offers, reports, rates, now):
     products = {}
+    references = {}
     valid_rates = {}
     for currency, record in rates.items():
         try:
@@ -39,6 +40,10 @@ def build(offers, reports, rates, now):
             continue
         if row["category"] not in {"clothing", "jewelry", "shoes"} or not row["sizes"]:
             continue
+        if row.get("referenceOnly"):
+            references[row["id"]] = {key: row[key] for key in (
+                "id", "brand", "category", "store", "title", "sourceUrl", "price", "originalPrice", "currency", "sizes")}
+            continue
         price = quote(row["price"], row["originalPrice"], valid_rates[row["currency"]]["rate"])
         if price:
             products[row["id"]] = {**row, **price}
@@ -49,7 +54,7 @@ def build(offers, reports, rates, now):
     ordered = sorted(products.values(), key=lambda row: (-row["saving"], row["priceKzt"], row["id"]))
     return {"version": 1, "updatedAt": now.isoformat(), "rates": valid_rates,
             "sources": [{k: r[k] for k in ("store","region","count","ok") if k in r} for r in reports],
-            "products": ordered}
+            "products": ordered, "brandReferences": list(references.values())}
 
 
 def write_json(path, snapshot):

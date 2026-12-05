@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from html import unescape
@@ -14,6 +15,9 @@ from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+from adidas_sale import collect_adidas
+from nike_sale import collect_nike
 
 
 AGENT = "AtelierCatalog"
@@ -31,6 +35,8 @@ class Store:
     currency: str
     own_brand: str = ""
     sale_tag: str = ""
+    channel: str = ""
+    vendor_aliases: tuple[str, ...] = ()
 
 
 # Metadata country and base currency are checked on every run.
@@ -38,15 +44,29 @@ STORES = (
     Store("Asphaltgold", "www.asphaltgold.com", "Европа", "DE", "EUR"),
     Store("Slam Jam", "slamjam.com", "Европа", "IT", "EUR"),
     Store("UNDEFEATED", "undefeated.com", "США", "US", "USD"),
-    Store("John Elliott", "www.johnelliott.com", "США", "US", "USD"),
-    Store("EF Collection", "www.efcollection.com", "США", "US", "USD", "EF Collection", "final-sale"),
-    Store("PDPAOLA Outlet", "www.pdpaola.com", "Европа", "ES", "EUR", "PDPAOLA", "outlet"),
+    Store("John Elliott", "www.johnelliott.com", "США", "US", "USD", channel="brand"),
+    Store("EF Collection", "www.efcollection.com", "США", "US", "USD", "EF Collection", "final-sale", channel="brand"),
+    Store("PDPAOLA Outlet", "www.pdpaola.com", "Европа", "ES", "EUR", "PDPAOLA", "outlet", channel="brand"),
     Store("COVERCHORD", "coverchord.com", "Япония", "JP", "JPY"),
     Store("Okayama Denim", "www.okayamadenim.com", "Япония", "JP", "USD"),
-    Store("HYEIN SEO", "hyeinseo.com", "Корея", "KR", "KRW", "HYEIN SEO"),
-    Store("POST ARCHIVE FACTION", "postarchivefaction.com", "Корея", "KR", "KRW", "POST ARCHIVE FACTION"),
+    Store("HYEIN SEO", "hyeinseo.com", "Корея", "KR", "KRW", "HYEIN SEO", channel="brand"),
+    Store("POST ARCHIVE FACTION", "postarchivefaction.com", "Корея", "KR", "KRW", "POST ARCHIVE FACTION", channel="brand"),
     Store("6pm", "www.6pm.com", "США", "US", "USD"),
-    Store("29CM · The Barnnet", "www.29cm.co.kr", "Корея", "KR", "KRW", "The Barnnet"),
+    Store("29CM · The Barnnet", "www.29cm.co.kr", "Корея", "KR", "KRW", "The Barnnet", channel="flagship"),
+    Store("Nike SNKRS Japan", "www.nike.com", "Япония", "JP", "JPY", "Nike", channel="brand"),
+    Store("adidas Japan · Rakuten Fashion", "brandavenue.rakuten.co.jp", "Япония", "JP", "JPY", "adidas", channel="flagship"),
+    Store("K-Swiss US", "kswiss.com", "США", "US", "USD", "K-Swiss",
+          channel="brand", vendor_aliases=("kswiss-us",)),
+    Store("Karhu EU", "karhu.com", "Европа", "NL", "EUR", "Karhu", channel="brand", vendor_aliases=("karhu eu",)),
+    Store("Brain Dead", "wearebraindead.com", "США", "US", "USD", "Brain Dead", channel="brand", vendor_aliases=("brain dead",)),
+    Store("BAPE Pirate Store", "bapepirate.com", "Япония", "JP", "JPY", "A BATHING APE",
+          channel="brand", vendor_aliases=("a bathing ape",)),
+    Store("HUF", "hufworldwide.com", "США", "US", "USD", "HUF", channel="brand", vendor_aliases=("huf",)),
+    Store("PLEASURES", "pleasuresnow.com", "США", "US", "USD", "PLEASURES", channel="brand", vendor_aliases=("pleasures",)),
+    Store("Los Angeles Apparel", "losangelesapparel.net", "США", "US", "USD", "Los Angeles Apparel",
+          channel="brand", vendor_aliases=("los angeles apparel",)),
+    Store("adidas Combat Sports US", "adidascombatsports.com", "США", "US", "USD", "adidas", channel="licensee"),
+    Store("adidas Wrestling US", "adidaswrestling.com", "США", "US", "USD", "adidas", channel="licensee"),
 )
 
 PATTERNS = {
@@ -145,7 +165,7 @@ def category_for(item):
         return None
     tags = item.get("tags") or []
     tags = tags.split(",") if isinstance(tags, str) else tags
-    category_tags = " ".join(t for t in tags if re.match(r"^(category:|macro-category_|footwear$|long sleeve shirts$|outerwear$)", t, re.I))
+    category_tags = " ".join(t for t in tags if re.match(r"^(category:|macro-category_|footwear$|lifestyle shoes$|running shoes$|long sleeve shirts$|outerwear$)", t, re.I))
     # Product type / collection is more reliable than incidental words in a title.
     for field in (str(item.get("product_type", "")), category_tags, title):
         for category, pattern in PATTERNS.items():
@@ -238,7 +258,16 @@ def model_info(store, product, brand):
     tags = product.get("tags") or []
     model_key = str(product["id"])
     color = ""
-    if store.domain == "undefeated.com" and " - " in name:
+    if store.domain == "kswiss.com" and name.count(" | ") == 2:
+        code, model, color = name.split(" | ")
+        article = re.fullmatch(r"([A-Z0-9]+)-[A-Z0-9]+-([A-Z]+)", code, re.I)
+        if article:
+            name = model
+            model_key = "/".join((article[1], article[2], model, *sorted(set(tags) & {"MENS", "WOMENS", "KIDS", "UNISEX"})))
+    elif store.domain == "karhu.com" and " - " in name:
+        name, color = name.rsplit(" - ", 1)
+        model_key = "/".join((name.casefold(), str(product.get("product_type", "")), tag_value(tags, "product-family:")))
+    elif store.domain == "undefeated.com" and " - " in name:
         name, color = name.rsplit(" - ", 1)
         model_key = name.casefold() + "/" + str(product.get("product_type", ""))
     elif store.domain == "www.johnelliott.com":
@@ -265,6 +294,13 @@ def hyein_article(product):
 
 
 def product_offers(store, item):
+    if store.vendor_aliases and str(item.get("vendor") or "").strip().casefold() not in store.vendor_aliases:
+        return []
+    if store.domain == "wearebraindead.com" and not re.search(r"\bbrain dead\b", item["title"], re.I):
+        return []
+    if store.domain == "kswiss.com" and any(t > "DELIVERY_" + date.today().strftime("%Y%m%d")
+                                           for t in item.get("tags", []) if re.fullmatch(r"DELIVERY_\d{8}", t)):
+        return []
     if store.sale_tag and store.sale_tag not in {str(t).lower() for t in (item.get("tags") or [])}:
         return []
     category = category_for(item)
@@ -502,7 +538,9 @@ def collect_store(store):
     report = dict(store=store.name, region=store.region, count=0, ok=False)
     try:
         client = ShopClient(store)
-        custom = {"www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers}
+        custom = {"www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers, "www.nike.com": collect_nike,
+                  "brandavenue.rakuten.co.jp": collect_adidas,
+                  "adidascombatsports.com": collect_adidas, "adidaswrestling.com": collect_adidas}
         if store.domain in custom:
             rows = custom[store.domain](client, store)
             report.update(ok=True, count=len(rows))
@@ -523,7 +561,12 @@ def collect_store(store):
                 break
         # Budget models, not colours: every discounted variant of a selected model survives.
         ranked = sorted(items.values(), key=lambda offer: (offer["price"] / offer["originalPrice"], -len(offer["sizes"])))
-        picked = set(list(dict.fromkeys(offer["groupId"] for offer in ranked))[:60])
+        limit = 400 if store.channel else 60
+        picked = set(list(dict.fromkeys(offer["groupId"] for offer in ranked))[:limit])
+        if not store.channel:
+            for brand in ("nike", "adidas"):
+                matching = (r["groupId"] for r in ranked if r["brand"].strip().casefold() == brand)
+                picked.update(list(dict.fromkeys(matching))[:80])
         values = [offer for offer in ranked if offer["groupId"] in picked]
         report.update(ok=True, count=len(values))
         return values, report
@@ -535,7 +578,10 @@ def collect_store(store):
 def collect():
     offers, reports = [], []
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for rows, status in pool.map(collect_store, STORES):
+        for store, (rows, status) in zip(STORES, pool.map(collect_store, STORES)):
+            if store.channel:
+                for row in rows:
+                    row["sourceType"] = store.channel
             offers.extend(rows)
             reports.append(status)
     return offers, reports
