@@ -17,6 +17,7 @@ from urllib.parse import quote, urlsplit, urljoin
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from adidas_sale import collect_adidas
+from adidas_kz import collect_adidas_kz
 from nike_sale import collect_nike
 
 
@@ -54,6 +55,7 @@ STORES = (
     Store("6pm", "www.6pm.com", "США", "US", "USD"),
     Store("29CM · The Barnnet", "www.29cm.co.kr", "Корея", "KR", "KRW", "The Barnnet", channel="flagship"),
     Store("Nike SNKRS Japan", "www.nike.com", "Япония", "JP", "JPY", "Nike", channel="brand"),
+    Store("adidas Казахстан", "adidas.kz", "Казахстан", "KZ", "KZT", "adidas", channel="brand"),
     Store("adidas Japan · Rakuten Fashion", "brandavenue.rakuten.co.jp", "Япония", "JP", "JPY", "adidas", channel="flagship"),
     Store("K-Swiss US", "kswiss.com", "США", "US", "USD", "K-Swiss",
           channel="brand", vendor_aliases=("kswiss-us",)),
@@ -259,11 +261,10 @@ def model_info(store, product, brand):
     model_key = str(product["id"])
     color = ""
     if store.domain == "kswiss.com" and name.count(" | ") == 2:
-        code, model, color = name.split(" | ")
-        article = re.fullmatch(r"([A-Z0-9]+)-[A-Z0-9]+-([A-Z]+)", code, re.I)
+        code, name, color = name.split(" | ")
+        article = re.fullmatch(r"([A-Z0-9]+)-[A-Z0-9]+(?:-([A-Z]+))?", code, re.I)
         if article:
-            name = model
-            model_key = "/".join((article[1], article[2], model, *sorted(set(tags) & {"MENS", "WOMENS", "KIDS", "UNISEX"})))
+            model_key = "/".join((article[1], article[2] or "", name, *sorted(set(tags) & {"MENS", "WOMENS", "KIDS", "UNISEX"})))
     elif store.domain == "karhu.com" and " - " in name:
         name, color = name.rsplit(" - ", 1)
         model_key = "/".join((name.casefold(), str(product.get("product_type", "")), tag_value(tags, "product-family:")))
@@ -539,7 +540,7 @@ def collect_store(store):
     try:
         client = ShopClient(store)
         custom = {"www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers, "www.nike.com": collect_nike,
-                  "brandavenue.rakuten.co.jp": collect_adidas,
+                  "brandavenue.rakuten.co.jp": collect_adidas, "adidas.kz": collect_adidas_kz,
                   "adidascombatsports.com": collect_adidas, "adidaswrestling.com": collect_adidas}
         if store.domain in custom:
             rows = custom[store.domain](client, store)
@@ -549,7 +550,8 @@ def collect_store(store):
         if (metadata.get("domain"), metadata.get("country"), metadata.get("currency")) != (store.domain, store.country, store.currency):
             raise ValueError("store market or currency has changed")
         items = {}
-        for page in range(1, MAX_PAGES + 1):
+        pages = 4 if store.domain in {"www.asphaltgold.com", "slamjam.com", "undefeated.com"} else MAX_PAGES
+        for page in range(1, pages + 1):
             path = f"/products.json?limit={PAGE_SIZE}" + (f"&page={page}" if page > 1 else "")
             products = json.loads(client.read(path))["products"]
             if not isinstance(products, list):

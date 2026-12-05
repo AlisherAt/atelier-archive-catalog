@@ -33,6 +33,9 @@ def build(offers, reports, rates, now):
                 valid_rates[currency] = record
         except (TypeError, ValueError, KeyError):
             continue
+    if any(row.get("currency") == "KZT" for row in offers):
+        valid_rates["KZT"] = {"rate": 1, "kind": "native", "asOf": now.date().isoformat(),
+                              "label": "Цена магазина в тенге", "source": "https://adidas.kz/sale-ru"}
     if not valid_rates:
         raise ValueError("No recent verified Kaspi exchange rate")
     for row in offers:
@@ -82,4 +85,4 @@ if __name__ == "__main__":
     write_json(args.out, snapshot)
     print(f"Published snapshot: {len(snapshot['products'])} offers, {len(snapshot['rates'])} currencies")
     for r in reports:
-        print(r["store"], r.get("count", 0), "ok" if r["ok"] else "unavailable", file=sys.stderr)
+        print(r["store"], r.get("count", 0), "ok" if r["ok"] else r.get("error", "unavailable"), file=sys.stderr)
