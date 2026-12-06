@@ -33,6 +33,26 @@ class ProductVariantTests(unittest.TestCase):
         for row in rows:
             self.assertTrue(row["image"].endswith(row["attributes"]["Цвет"].lower() + ".jpg"))
 
+    def test_gallery_does_not_mix_colours_even_if_one_is_sold_out(self):
+        for v in self.product["variants"][2:]:
+            v["available"] = False
+        for name, ids in [("shared", []), ("both", [1, 4]), ("blue-back", [3]), ("green-back", [2])]:
+            self.product["images"].append(dict(product_id=41, src=f"https://cdn.shopify.com/{name}.jpg", variant_ids=ids))
+        row, = product_offers(self.store, self.product)
+        self.assertEqual(row["image"], "https://cdn.shopify.com/green.jpg")
+        self.assertEqual(row["extraImages"], ["https://cdn.shopify.com/green-back.jpg"])
+
+    def test_single_colour_gallery_checks_owner_and_limits_unique_photos(self):
+        self.product["variants"] = self.product["variants"][:2]
+        self.product["options"][0]["values"] = ["Green"]
+        self.product["images"] = self.product["images"][:1]
+        for name in ["green.jpg?v=2", "size_chart.jpg", "swatch.png", "side", "side?v=3", "back", "detail", "last"]:
+            self.product["images"].append(dict(product_id=41, src=f"https://cdn.shopify.com/{name}"))
+        self.product["images"].insert(1, dict(product_id=42, src="https://cdn.shopify.com/another.jpg"))
+        self.product["images"].insert(1, dict(product_id=41, src="https://elsewhere.example/sale.jpg"))
+        row, = product_offers(self.store, self.product)
+        self.assertEqual(row["extraImages"], ["https://cdn.shopify.com/" + n for n in ("side", "back", "detail")])
+
     def test_id_survives_stock_and_price_changes_and_legacy_links_still_resolve(self):
         before = product_offers(self.store, self.product)[0]
         changed = deepcopy(self.product)

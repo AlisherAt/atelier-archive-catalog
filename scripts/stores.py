@@ -314,6 +314,27 @@ def audience_for(item):
     return ""
 
 
+def extra_photos(item, domain, cover, various_looks, ids):
+    """Only accept alternate views of the same colour and material."""
+    seen = {cover.split("?")[0]}
+    result = []
+    for photo in item.get("images", []):
+        if str(photo.get("product_id")) != str(item["id"]):
+            continue
+        linked = {str(v) for v in photo.get("variant_ids") or []}
+        if various_looks and (not linked or not linked.issubset(ids)):
+            continue
+        url = safe_image(photo.get("src") or "", domain)
+        key = url.split("?")[0]
+        if not url or key in seen or re.search(r"swatch|[_-]sw[_.-]|size[-_ ]?(?:guide|chart)", key, re.I):
+            continue
+        seen.add(key)
+        result.append(url)
+        if len(result) == 3:
+            break
+    return result
+
+
 def product_offers(store, item):
     if str(item.get("product_type", "")).casefold() == "pets" or re.search(r"\bdaypack\b", item["title"], re.I):
         return []
@@ -351,7 +372,14 @@ def product_offers(store, item):
     option_labels = {"color":"Цвет", "colour":"Цвет", "カラー":"Цвет", "metal":"Материал",
                      "material":"Материал", "style":"Исполнение", "length":"Длина", "option":"Вариант", "width":"Ширина"}
     various_looks = any(i not in size_positions and len(o.get("values", [])) > 1 for i,o in options.items())
-    images_by_id = {variant: img["src"] for img in images if img.get("src") for variant in (img.get("variant_ids") or [])}
+    looks = {tuple(v.get(f"option{i}") for i in (1, 2, 3) if i not in size_positions)
+             for v in item.get("variants", [])}
+    various_looks = various_looks or len(looks) > 1
+    images_by_id = {}
+    for img in images:
+        if src := safe_image(img.get("src") or "", store.domain):
+            for variant in img.get("variant_ids") or []:
+                images_by_id.setdefault(variant, src)
     groups = {}
     for v in item.get("variants", []):
         try:
@@ -410,6 +438,10 @@ def product_offers(store, item):
         group["sourceUrl"] = next(iter(group["variantUrls"].values()))
         group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
         group["image"] = group["image"] or default_image
+        if group["imageScope"] == "variant":
+            extras = extra_photos(item, store.domain, group["image"], various_looks, set(all_ids))
+            if extras:
+                group["extraImages"] = extras
         rows.append(group)
     return rows
 
@@ -595,6 +627,15 @@ def collect_store(store):
                 matching = (r["groupId"] for r in ranked if r["brand"].strip().casefold() == brand)
                 picked.update(list(dict.fromkeys(matching))[:80])
         values = [offer for offer in ranked if offer["groupId"] in picked]
+        # Shared banners and fit charts sometimes appear in every product's photo list.
+        owners = {}
+        for row in values:
+            for photo in [row["image"], *row.get("extraImages", [])]:
+                owners.setdefault(photo.split("?")[0], set()).add(row["id"])
+        for row in values:
+            photos = [url for url in row.pop("extraImages", []) if len(owners[url.split("?")[0]]) == 1]
+            if photos:
+                row["extraImages"] = photos
         report.update(ok=True, count=len(values))
         return values, report
     except (OSError, ValueError, TypeError, KeyError, UnicodeError) as err:
