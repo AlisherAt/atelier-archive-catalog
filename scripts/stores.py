@@ -157,22 +157,26 @@ class ShopClient:
                 if self.delay > 30:
                     raise ValueError("crawl-delay exceeds collection window")
 
-    def read(self, path, limit=MAX_BYTES, redirects=0):
+    def read(self, path, limit=MAX_BYTES, redirects=0, *, check_photo=False):
         if not allowed(self.rules, path):
             raise ValueError("robots.txt disallows this endpoint")
         sleep(max(0, self.last_request + self.delay - monotonic()))
         self.last_request = monotonic()
-        req = Request(self.root + path, headers={"User-Agent": AGENT + "/1.0", "Accept-Encoding": "identity"})
+        req = Request(self.root + path, method="HEAD" if check_photo else "GET",
+                      headers={"User-Agent": AGENT + "/1.0", "Accept-Encoding": "identity"})
         try:
-            result = self.opener.open(req, timeout=22)
+            result = self.opener.open(req, timeout=7 if check_photo else 22)
         except HTTPError as err:
             if err.code not in (301, 302, 303, 307, 308) or redirects >= 3:
                 raise
             location = urlsplit(urljoin(req.full_url, err.headers.get("Location", "")))
             if location.scheme != "https" or location.netloc != urlsplit(self.root).netloc:
                 raise ValueError("unexpected storefront redirect") from err
-            return self.read(location.path + ("?" + location.query if location.query else ""), limit, redirects + 1)
+            return self.read(location.path + ("?" + location.query if location.query else ""), limit, redirects + 1,
+                             check_photo=check_photo)
         with result:
+            if check_photo:
+                return result.status == 200 and result.headers.get_content_type() in {"image/jpeg","image/webp","image/avif","image/png"}
             if result.headers.get("Content-Encoding", "").lower() == "gzip":
                 with gzip.GzipFile(fileobj=result) as decoded:
                     body = decoded.read(limit + 1)
@@ -379,7 +383,7 @@ def extra_photos(item, domain, cover, various_looks, ids):
 
 
 def product_offers(store, item):
-    if str(item.get("product_type", "")).casefold() == "pets" or re.search(r"\bdaypack\b", item["title"], re.I):
+    if str(item.get("product_type", "")).casefold() == "pets" or re.search(r"\b(daypack|beanie|bucket hat|tote bag|keychain)\b", item["title"], re.I):
         return []
     if store.vendor_aliases and str(item.get("vendor") or "").strip().casefold() not in store.vendor_aliases:
         return []
@@ -492,6 +496,12 @@ def product_offers(store, item):
             group["gender"] = gender
         if item.get("product_type"):
             group["productType"] = plain(str(item["product_type"]))[:100]
+        if store.domain == "www.stevemadden.com" and category == "shoes":
+            known = {"boots","sneakers","heels","booties","flats","loafers","sandals","pumps","slides","slippers"}
+            subtype = next((tag[13:] for tag in item.get("tags",[]) if tag.startswith("scm-category-")
+                            and tag[13:] in known),None)
+            if subtype:
+                group["productType"] = subtype
         group["sourceUrl"] = next(iter(group["variantUrls"].values()))
         group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
         group["image"] = group["image"] or default_image

@@ -112,7 +112,8 @@ def japan_rows(page, store, now):
             continue
         img = f"https://image.uniqlo.com/UQ/ST3/jp/imagesgoods/{sku}/item/jpgoods_{color}_{sku}_3x4.jpg?width=750"
         row = base(store,pid,name,audience,price,prior,img,date)
-        row.update(id=identity(store.domain,pid), requestSize=True, priceFrom=True)
+        row.update(id=identity(store.domain,pid), requestSize=True, priceFrom=True,
+                   photoCodes=[code for code in p["o"] if re.fullmatch(r"\d{2}", str(code))][:3])
         rows.append(row)
     return rows
 
@@ -151,6 +152,11 @@ def korea_rows(page, pid, store, now):
     if not timedelta(0) <= age("checkedAt") <= timedelta(hours=36):
         return []
     audience = {"W":"women","M":"men","MW":"unisex","WM":"unisex","K":"kids","B":"kids"}.get(p.get("genders"),"")
+    if p.get("genders") in ("M,W","W,M"):
+        audience="unisex"
+    if p["name"].startswith(("KIDS","GIRLS","BOYS","BT","BN")) or any(
+            re.search("세|개월",opt.get("name","")) for opt in p["options"]):
+        audience="kids"
     item = base(store,pid,name,audience,price,regular,"https://naamu.net"+thumb,p["checkedAt"])
     if not timedelta(0) <= age("stockCheckedAt") <= timedelta(hours=72):
         return [dict(item,id=identity(store.domain,pid),requestSize=True,priceFrom=True)]
@@ -170,10 +176,36 @@ def korea_rows(page, pid, store, now):
     return list(rows.values())
 
 
+def verified_japan(rows, images):
+    from pricing import quote
+    verified = []
+    for row in rows:
+        codes = row.pop("photoCodes")
+        if not quote(row["price"],row["originalPrice"],1):
+            continue
+        sku = row["attributes"]["Артикул"]
+        paths = [f"/UQ/ST3/{market}/imagesgoods/{sku}/item/{prefix}goods_{code}_{sku}_3x4.jpg?width=750"
+                 for code in codes for market,prefix in (("jp","jp"), ("AsianCommon",""))]
+        for path in paths:
+            try:
+                if images.read(path,check_photo=True):
+                    row["image"] = images.root + path
+                    verified.append(row)
+                    break
+            except HTTPError as error:
+                if error.code in (403,429,503):
+                    return verified
+            except (OSError, ValueError):
+                break
+    return verified
+
+
 def collect_uniqlo(client,store):
     now = datetime.now(timezone.utc)
     if store.domain == JP:
-        return japan_rows(client.read("/uniqlo-price-watch/"),store,now)
+        from stores import Store, ShopClient
+        rows = japan_rows(client.read("/uniqlo-price-watch/"),store,now)
+        return verified_japan(rows,ShopClient(Store("UNIQLO","image.uniqlo.com","Япония","JP","JPY")))
     if store.domain != KR:
         raise ValueError("Unsupported UNIQLO market")
     rows = []

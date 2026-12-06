@@ -141,5 +141,9 @@ def collect_rakuten(client, store):
             if offers and error.code in {403, 429, 503}:
                 break
             raise
+        except (OSError, ValueError):
+            if offers:
+                break
+            raise
         offers.extend(rakuten_rows(page, item_id, store))
     return offers

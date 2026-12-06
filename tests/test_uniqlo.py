@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from stores import STORES, product_offers
-from uniqlo import japan_rows, korea_rows, korea_ids
+from uniqlo import japan_rows, korea_rows, korea_ids, verified_japan
 
 
 class RegionalCatalogTests(unittest.TestCase):
@@ -47,6 +47,16 @@ class RegionalCatalogTests(unittest.TestCase):
         self.assertTrue(read()[0]["requestSize"])
         item["checkedAt"]="2026-11-15 00:00:00"
         self.assertEqual(read(),[])
+
+    def test_japan_photo_must_exist_on_the_brand_cdn(self):
+        class Images:
+            root="https://image.uniqlo.com"
+            def read(self,path,check_photo):
+                return check_photo and "/AsianCommon/" in path
+        rows = self.jp_listing([["2026-11-30",2990,2990],["2026-12-06",1990,1990]])
+        row, = verified_japan(rows,Images())
+        self.assertIn("/AsianCommon/",row["image"])
+        self.assertNotIn("photoCodes",row)
 
     def test_everlane_dimensions_are_sizes(self):
         store = next(s for s in STORES if s.name == "Everlane")
