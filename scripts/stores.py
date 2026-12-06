@@ -314,18 +314,28 @@ def footwear_facts(item, attributes):
     labels = {re.sub(r"^(?:activity:|category:|sport:|sport_|usage:|type:)\s*", "", str(t).lower()) for t in tags}
     labels.add(str(item.get("product_type") or "").lower())
     facts = {}
-    if labels & {"running", "running shoes", "trail running", "performance running"}:
+    body = plain(item.get("body_html") or "")
+    specific = {str(t).lower() for t in tags}
+    for shape in ("slippers", "slides", "sandals", "clogs", "mules", "loafers", "boots", "flats", "sneakers"):
+        singular = shape[:-1]
+        if specific & {f"sneaker:{singular}", f"sneaker:{shape}", f"style:{singular}", f"category:{singular}", f"category:{shape}"}:
+            facts["shoeShape"] = shape
+            break
+    if "shoeShape" not in facts and (re.search(r"\bsneakers?\b", body, re.I) or "allbirds::silhouette => runner" in specific):
+        facts["shoeShape"] = "sneakers"
+    if labels & {"running", "running shoes", "trail running", "performance running"} or re.search(r"\brunning shoes?\b", body, re.I) and not re.search(r"\b(?:retro|vintage|inspired|archive|198\d|199\d)\b", body, re.I):
         facts["shoeUsage"] = "running"
+    elif labels & {"tennis", "pickleball", "training", "basketball", "performance"} or re.search(r"\b(?:training|basketball|tennis) shoes?\b", body, re.I) and not re.search(r"\b(?:inspired|retro|vintage)\b", body, re.I):
+        facts["shoeUsage"] = "sport"
     title = str(item.get("title") or "")
     if not re.search(r"\b(?:boots?|booties)\b", title + " " + str(item.get("product_type") or ""), re.I):
         return facts
-    body = plain(item.get("body_html") or "")
     lining = attributes.get("Подкладка", "")
-    if re.search(r"\b(?:winter|snow|insulated)\s+boots?\b|\b(?:primaloft|thinsulate)\b|\b\d+\s*(?:g|grams?)\s+(?:of\s+)?insulation\b", title + " " + body, re.I) or re.search(
+    if re.search(r"\b(?:winter|snow|insulated)\s+boots?\b|\b(?:primaloft|thinsulate|uggplush)\b|\b\d+\s*(?:g|grams?)\s+(?:of\s+)?insulation\b|(?:wool|shearling|fleece|sheepskin).{0,30}\blining\b|(?:futter|gefüttert).{0,30}(?:wolle|lammfell)", title + " " + body, re.I) or re.search(
             r"\b(?:wool|shearling|sheepskin|fur|fleece|uggplush)\b|шерст|овчин|мех", lining, re.I):
         facts["bootSeason"] = "winter"
     elif re.search(r"\bunlined\b|без подкладки", body, re.I) or re.fullmatch(
-            r"(?:textile|leather|synthetic|recycled|polyester|pu|[,+/&\s])+", lining, re.I):
+            r"(?:textile|leather|synthetic|recycled|polyester|pu|текстиль|кожа|[,+/&\s])+", lining, re.I):
         facts["bootSeason"] = "demi"
     return facts
 

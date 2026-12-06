@@ -25,6 +25,9 @@ class TaxonomyTests(unittest.TestCase):
     def test_running_activity_not_vintage_inspiration(self):
         self.assertEqual(footwear_facts({"tags": ["activity: running"]}, {})["shoeUsage"], "running")
         self.assertNotIn("shoeUsage", footwear_facts({"title": "Retro Runner", "tags": ["running-inspired", "FW26"]}, {}))
+        self.assertEqual(footwear_facts({"body_html": "Comfortable running shoes for easy runs"}, {})["shoeUsage"], "running")
+        self.assertNotIn("shoeUsage", footwear_facts({"body_html": "Retro running shoes inspired by 1980"}, {}))
+        self.assertEqual(footwear_facts({"tags": ["Category:Sneaker", "Sneaker:Loafer"]}, {})["shoeShape"], "loafers")
 
     def test_bootcut_is_clothing(self):
         self.assertEqual(category_for({"title": "BOOT-CUT TRACK PANT - C/PE VELOUR", "product_type": "P 長"}), "clothing")
