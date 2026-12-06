@@ -294,7 +294,29 @@ def hyein_article(product):
     return "", ""
 
 
+def audience_for(item):
+    """Use explicit catalog labels. A missing department stays unclassified."""
+    labels = {str(tag).strip().casefold() for tag in (item.get("tags") or [])}
+    labels.add(str(item.get("product_type") or "").strip().casefold())
+    labels = {re.sub(r"^(gender:\s*|filter-gender_)", "", label).replace("’", "'") for label in labels}
+    title = str(item.get("title") or "")
+    if labels & {"kids", "children", "kids footwear", "kids-apparel", "youth", "boys", "girls", "キッズ"} or re.search(
+            r"\b(kids|youth|children|toddler|infant)\b", title, re.I):
+        return "kids"
+    men = bool(labels & {"men", "mens", "men's", "male", "mens footwear", "mens-apparel", "メンズ"})
+    women = bool(labels & {"women", "womens", "women's", "female", "womens footwear", "womens-apparel", "ウィメンズ", "レディース"})
+    if (men and women) or labels & {"unisex", "ユニセックス"} or re.search(r"\bunisex\b", title, re.I):
+        return "unisex"
+    if men:
+        return "men"
+    if women:
+        return "women"
+    return ""
+
+
 def product_offers(store, item):
+    if str(item.get("product_type", "")).casefold() == "pets" or re.search(r"\bdaypack\b", item["title"], re.I):
+        return []
     if store.vendor_aliases and str(item.get("vendor") or "").strip().casefold() not in store.vendor_aliases:
         return []
     if store.domain == "wearebraindead.com" and not re.search(r"\bbrain dead\b", item["title"], re.I):
@@ -318,6 +340,7 @@ def product_offers(store, item):
     options = {int(o["position"]): o for o in item.get("options", [])}
     size_positions = {i for i, opt in options.items() if re.search(r"size|サイズ|사이즈|talla|taille|größe", opt["name"], re.I)}
     model_name, group_id, title_color = model_info(store, item, brand)
+    gender = audience_for(item)
     base_attributes = shop_attributes(item, store.domain)
     article = ""
     if store.domain == "hyeinseo.com":
@@ -382,6 +405,8 @@ def product_offers(store, item):
         all_ids = group.pop("allIds")
         tier = sorted(all_ids) if sum(other[0] == choices for other in groups) > 1 else []
         group["id"] = identity(store.domain, item["id"], choices, tier)
+        if gender:
+            group["gender"] = gender
         group["sourceUrl"] = next(iter(group["variantUrls"].values()))
         group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
         group["image"] = group["image"] or default_image
