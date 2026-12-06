@@ -189,6 +189,8 @@ class ShopClient:
 
 def category_for(item):
     title = str(item["title"]).replace("_", " ")
+    if re.search(r"\bboot[- ]cut\b.*\bpants?\b", title, re.I):
+        return "clothing"
     if re.search(r"\b(?:belts?|clasp|shoe trees?|accessory kits?|dog|pet|sunglasses|hair clips?|watch bands?|headbands?|water bottles?|towels?|gift sets?|backpacks?|shoe cleaner|shoelaces?|insoles?)\b", title, re.I):
         return None
     if EXCLUDE.search(str(item.get("product_type", ""))) or EXCLUDE.search(title):
@@ -270,6 +272,25 @@ def shop_attributes(item, domain):
             label, _, value = plain(li).partition(":")
             if label.lower() in SPEC_LABELS and value.strip(": "):
                 attributes[SPEC_LABELS[label.lower()]] = spec_value(value)
+    if domain == "www.puravidabracelets.com":
+        # “Finish: gold/silver” is a coating, not the base metal.
+        metals = {str(t).lower() for t in tags if str(t).lower().startswith("metal:")}
+        if "metal: plated brass" in metals:
+            attributes["Материал"] = "Латунь"
+        elif metals & {"metal: sterling silver", "metal: sterling silver 925"}:
+            attributes["Материал"] = "Серебро 925 пробы"
+        elif "metal: stainless steel" in metals:
+            attributes["Материал"] = "Нержавеющая сталь"
+    # Read dedicated specification lines, not incidental colours in prose.
+    for li in re.findall(r"<li\b[^>]*>(.*?)</li>", body, re.I | re.S):
+        text = plain(li)
+        if len(text) > 130:
+            continue
+        lining = re.fullmatch(r"(.{2,90}?)\s+Lining", text, re.I)
+        if lining:
+            attributes["Подкладка"] = lining[1]
+        if domain == "hufworldwide.com" and re.fullmatch(r"100%\s+(stainless steel|brass)", text, re.I):
+            attributes["Материал"] = "Нержавеющая сталь" if "steel" in text.lower() else "Латунь"
     if domain == "hyeinseo.com":
         material = re.search(r"\bMaterial\s*:\s*([^<]+)", body, re.I)
         if material:
@@ -284,6 +305,29 @@ def shop_attributes(item, domain):
         if country:
             attributes["Страна производства"] = country[1]
     return attributes
+
+
+def footwear_facts(item, attributes):
+    """Use activity labels and declared insulation, never FW collection or colour."""
+    tags = item.get("tags") or []
+    tags = tags.split(",") if isinstance(tags, str) else tags
+    labels = {re.sub(r"^(?:activity:|category:|sport:|sport_|usage:|type:)\s*", "", str(t).lower()) for t in tags}
+    labels.add(str(item.get("product_type") or "").lower())
+    facts = {}
+    if labels & {"running", "running shoes", "trail running", "performance running"}:
+        facts["shoeUsage"] = "running"
+    title = str(item.get("title") or "")
+    if not re.search(r"\b(?:boots?|booties)\b", title + " " + str(item.get("product_type") or ""), re.I):
+        return facts
+    body = plain(item.get("body_html") or "")
+    lining = attributes.get("Подкладка", "")
+    if re.search(r"\b(?:winter|snow|insulated)\s+boots?\b|\b(?:primaloft|thinsulate)\b|\b\d+\s*(?:g|grams?)\s+(?:of\s+)?insulation\b", title + " " + body, re.I) or re.search(
+            r"\b(?:wool|shearling|sheepskin|fur|fleece|uggplush)\b|шерст|овчин|мех", lining, re.I):
+        facts["bootSeason"] = "winter"
+    elif re.search(r"\bunlined\b|без подкладки", body, re.I) or re.fullmatch(
+            r"(?:textile|leather|synthetic|recycled|polyester|pu|[,+/&\s])+", lining, re.I):
+        facts["bootSeason"] = "demi"
+    return facts
 
 
 def model_info(store, product, brand):
@@ -502,6 +546,12 @@ def product_offers(store, item):
                             and tag[13:] in known),None)
             if subtype:
                 group["productType"] = subtype
+        if category == "shoes":
+            group.update(footwear_facts(item, group["attributes"]))
+        if store.domain == "www.pdpaola.com" and item.get("handle") in {"blue-lily-single-earring", "peach-lily-single-earring-new"}:
+            # Legacy variant feeds conflict with the current alloy version. Await SKU verification.
+            group["materialUnverified"] = True
+            group["attributes"].pop("Материал", None)
         group["sourceUrl"] = next(iter(group["variantUrls"].values()))
         group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
         group["image"] = group["image"] or default_image
