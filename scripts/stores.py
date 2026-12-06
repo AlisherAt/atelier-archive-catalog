@@ -19,6 +19,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 from adidas_sale import collect_adidas
 from adidas_kz import collect_adidas_kz
 from nike_sale import collect_nike
+from uniqlo import collect_uniqlo
 
 
 AGENT = "AtelierCatalog"
@@ -43,6 +44,8 @@ class Store:
 
 # Metadata country and base currency are checked on every run.
 STORES = (
+    Store("UNIQLO Japan", "m-ey.net", "Япония", "JP", "JPY", "UNIQLO", channel="priceHistory"),
+    Store("UNIQLO Korea", "naamu.net", "Корея", "KR", "KRW", "UNIQLO", channel="priceHistory"),
     Store("Asphaltgold", "www.asphaltgold.com", "Европа", "DE", "EUR"),
     Store("Slam Jam", "slamjam.com", "Европа", "IT", "EUR"),
     Store("UNDEFEATED", "undefeated.com", "США", "US", "USD"),
@@ -402,6 +405,8 @@ def product_offers(store, item):
     title = unescape(item["title"]).strip()
     options = {int(o["position"]): o for o in item.get("options", [])}
     size_positions = {i for i, opt in options.items() if re.search(r"size|サイズ|사이즈|talla|taille|größe", opt["name"], re.I)}
+    if store.domain == "www.everlane.com" and {o["name"].lower() for o in options.values()} >= {"waist","length"}:
+        size_positions.update(i for i,o in options.items() if o["name"].lower() in ("waist","length"))
     model_name, group_id, title_color = model_info(store, item, brand)
     gender = audience_for(item)
     if not gender and store.domain == "www.nicandzoe.com" and category == "clothing":
@@ -449,6 +454,10 @@ def product_offers(store, item):
                 if store.domain == "www.efcollection.com" and re.fullmatch(r"\d+k (?:yellow|white|rose) gold", value, re.I):
                     attributes["Материал"] = value
         label = " / ".join(sizes) or "Один размер"
+        if store.domain == "www.everlane.com" and len(sizes)==2:
+            pair = {options[i]["name"].lower():str(v.get(f"option{i}")) for i in size_positions}
+            if "waist" in pair and "length" in pair:
+                label = "W" + pair["waist"] + "x" + pair["length"]
         key = (tuple(choices), price, original)
         vid = str(v["id"])
         alias = sha256((store.domain + ":" + str(item["id"]) + ":" + " / ".join(choices) + ":" + vid).encode()).hexdigest()[:20]
@@ -707,7 +716,8 @@ def collect_store(store):
     report = dict(store=store.name, region=store.region, count=0, ok=False)
     try:
         client = ShopClient(store)
-        custom = {"www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers, "www.nike.com": collect_nike,
+        custom = {"m-ey.net":collect_uniqlo, "naamu.net":collect_uniqlo,
+                  "www.6pm.com": sixpm_offers, "www.29cm.co.kr": barnnet_offers, "www.nike.com": collect_nike,
                   "brandavenue.rakuten.co.jp": collect_adidas, "adidas.kz": collect_adidas_kz,
                   "adidascombatsports.com": collect_adidas, "adidaswrestling.com": collect_adidas}
         if store.domain in custom:

@@ -41,7 +41,10 @@ def build(offers, reports, rates, now):
     for row in offers:
         if row["currency"] not in valid_rates or not https(row["sourceUrl"]) or not https(row["image"]):
             continue
-        if row["category"] not in {"clothing", "jewelry", "shoes"} or not row["sizes"]:
+        request_only = (row.get("requestSize") is True and row.get("confirmStock") is True and
+                        row.get("sourceType") == "priceHistory" and row.get("brand") == "UNIQLO" and
+                        urlsplit(row["sourceUrl"]).hostname == "www.uniqlo.com")
+        if row["category"] not in {"clothing", "jewelry", "shoes"} or (not row["sizes"] and not request_only):
             continue
         if row.get("referenceOnly"):
             references[row["id"]] = {key: row[key] for key in (
