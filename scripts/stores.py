@@ -23,7 +23,7 @@ from nike_sale import collect_nike
 
 AGENT = "AtelierCatalog"
 PAGE_SIZE = 250
-MAX_PAGES = 2
+MAX_PAGES = 6
 MAX_BYTES = 24 * 1024 * 1024
 
 
@@ -38,6 +38,7 @@ class Store:
     sale_tag: str = ""
     channel: str = ""
     vendor_aliases: tuple[str, ...] = ()
+    sale_collection: str = ""
 
 
 # Metadata country and base currency are checked on every run.
@@ -69,12 +70,30 @@ STORES = (
           channel="brand", vendor_aliases=("los angeles apparel",)),
     Store("adidas Combat Sports US", "adidascombatsports.com", "США", "US", "USD", "adidas", channel="licensee"),
     Store("adidas Wrestling US", "adidaswrestling.com", "США", "US", "USD", "adidas", channel="licensee"),
+    Store("Everlane", "www.everlane.com", "США", "US", "USD", "Everlane", channel="brand", vendor_aliases=("everlane",)),
+    Store("Faherty", "fahertybrand.com", "США", "US", "USD", "Faherty", channel="brand",
+          vendor_aliases=("faherty",), sale_collection="sale"),
+    Store("Alex Mill", "www.alexmill.com", "США", "US", "USD", "Alex Mill", channel="brand", vendor_aliases=("alex mill",)),
+    Store("UNTUCKit", "www.untuckit.com", "США", "US", "USD", "UNTUCKit", channel="brand", vendor_aliases=("untuckit",)),
+    Store("Velvet", "velvet-tees.com", "США", "US", "USD", "Velvet by Graham & Spencer", channel="brand",
+          vendor_aliases=("velvet by graham & spencer",)),
+    Store("Allbirds", "www.allbirds.com", "США", "US", "USD", "Allbirds", channel="brand", vendor_aliases=("allbirds",)),
+    Store("Reebok", "www.reebok.com", "США", "US", "USD", "Reebok", channel="brand", vendor_aliases=("reebok",)),
+    Store("Dolce Vita", "www.dolcevita.com", "США", "US", "USD", "Dolce Vita", channel="brand",
+          vendor_aliases=("dolcevita", "dolce vita")),
+    Store("Steve Madden", "www.stevemadden.com", "США", "US", "USD", "Steve Madden", channel="brand",
+          vendor_aliases=("stevemadden", "steve madden")),
+    Store("Linjer", "www.linjer.co", "США", "US", "USD", "Linjer", channel="brand", vendor_aliases=("linjer",)),
+    Store("Pura Vida", "www.puravidabracelets.com", "США", "US", "USD", "Pura Vida", channel="brand",
+          vendor_aliases=("pura vida bracelets", "pura vida")),
+    Store("NIC+ZOE", "www.nicandzoe.com", "США", "US", "USD", "NIC+ZOE", channel="brand",
+          vendor_aliases=("nic+zoe", "nz by nic+zoe")),
 )
 
 PATTERNS = {
     "shoes": r"\b(sneakers?|footwear|shoe[s]?|boot[s]?|loafers?|moccasins?|sandals?|slippers?|derby|oxfords?)\b|スニーカー|シューズ",
     "jewelry": r"\b(earrings?|bracelets?|rings?|necklaces?|pendants?|ear\s*cuffs?|jewell?ery|bangles?|studs?)\b|ジュエリー",
-    "clothing": r"\b(clothing|apparel|sweaters?|sweatpants?|sweatshirts?|shirts?|tees?|jackets?|blazers?|parkas?|cardigans?|coats?|jeans?|denim|trousers?|pants?|skirts?|dresses?|shorts?|knitwear|hoodies?|hoody|pullovers?|polos?|vests?|swimsuits?|tops?|knits?|jerseys?|outerwear|jumpsuits?|bottoms?)\b|アウター|トップス|シャツ|パンツ",
+    "clothing": r"\b(clothing|apparel|sweaters?|sweatpants?|sweatshirts?|shirts?|shirting|overshirts?|blouses?|button[- ](?:downs?|ups?|fronts?)|tunics?|tees?|jackets?|blazers?|parkas?|cardigans?|coats?|jeans?|denim|trousers?|pants?|skirts?|dress(?:es)?|shorts?|knitwear|hoodies?|hoody|pullovers?|polos?|vests?|swimsuits?|tops?|knits?|jerseys?|outerwear|jumpsuits?|bottoms?|leggings?|joggers?)\b|アウター|トップス|シャツ|パンツ",
 }
 EXCLUDE = re.compile(r"\b(key\s*(rings?|chains?)|gift\s*cards?|bags?|shoe\s*care|laces?|hat[s]?|socks?|tote[s]?|posters?|caps?|wallets?|pins?|charms?\s+for\s+bags?|box(es)?|cases?|replicas?|pre[- ]owned|second[- ]hand)\b", re.I)
 
@@ -163,13 +182,18 @@ class ShopClient:
 
 def category_for(item):
     title = str(item["title"]).replace("_", " ")
+    if re.search(r"\b(?:belts?|clasp|shoe trees?|accessory kits?|dog|pet|sunglasses|hair clips?|watch bands?|headbands?|water bottles?|towels?|gift sets?|backpacks?|shoe cleaner|shoelaces?|insoles?)\b", title, re.I):
+        return None
     if EXCLUDE.search(str(item.get("product_type", ""))) or EXCLUDE.search(title):
         return None
     tags = item.get("tags") or []
     tags = tags.split(",") if isinstance(tags, str) else tags
     category_tags = " ".join(t for t in tags if re.match(r"^(category:|macro-category_|footwear$|lifestyle shoes$|running shoes$|long sleeve shirts$|outerwear$)", t, re.I))
     # Product type / collection is more reliable than incidental words in a title.
-    for field in (str(item.get("product_type", "")), category_tags, title):
+    product_type = str(item.get("product_type", ""))
+    if re.search(r"\b(?:accessories|home goods|swatches|pets|gift cards?)\b", product_type, re.I) and not re.search(r"jewell?ery",product_type,re.I):
+        return None
+    for field in (product_type, category_tags, title):
         for category, pattern in PATTERNS.items():
             if re.search(pattern, field, re.I):
                 return category
@@ -260,7 +284,19 @@ def model_info(store, product, brand):
     tags = product.get("tags") or []
     model_key = str(product["id"])
     color = ""
-    if store.domain == "kswiss.com" and name.count(" | ") == 2:
+    if store.domain in ("www.everlane.com", "www.allbirds.com", "fahertybrand.com"):
+        sep = " | " if store.domain == "www.everlane.com" else " - "
+        if sep in name:
+            name, color = name.rsplit(sep, 1)
+            model_key = "/".join((name.casefold(), str(product.get("product_type", "")), audience_for(product)))
+    elif store.domain in ("www.reebok.com", "www.dolcevita.com", "www.alexmill.com"):
+        shades = next((o["values"] for o in product.get("options", []) if o["name"].lower() == "color"), [])
+        if len(shades) == 1:
+            color = shades[0]
+            if name.casefold().endswith(" " + color.casefold()):
+                name = name[:-len(color)-1].strip()
+            model_key = "/".join((name.casefold(), str(product.get("product_type", "")), audience_for(product)))
+    elif store.domain == "kswiss.com" and name.count(" | ") == 2:
         code, name, color = name.split(" | ")
         article = re.fullmatch(r"([A-Z0-9]+)-[A-Z0-9]+(?:-([A-Z]+))?", code, re.I)
         if article:
@@ -298,7 +334,11 @@ def audience_for(item):
     """Use explicit catalog labels. A missing department stays unclassified."""
     labels = {str(tag).strip().casefold() for tag in (item.get("tags") or [])}
     labels.add(str(item.get("product_type") or "").strip().casefold())
-    labels = {re.sub(r"^(gender:\s*|filter-gender_)", "", label).replace("’", "'") for label in labels}
+    labels = {re.sub(r"^((?:gender|department|division):\s*|filter-gender_|feed-gender-)", "", label).replace("’", "'") for label in labels}
+    for field in (item.get("product_type"),item.get("title")):
+        prefix = re.match(r"^(women(?:['’]?s)?|men(?:['’]?s)?|kids|girls|boys|unisex)\b", str(field), re.I)
+        if prefix:
+            labels.add(prefix[1].lower().replace("’", "'"))
     title = str(item.get("title") or "")
     if labels & {"kids", "children", "kids footwear", "kids-apparel", "youth", "boys", "girls", "キッズ"} or re.search(
             r"\b(kids|youth|children|toddler|infant)\b", title, re.I):
@@ -348,6 +388,8 @@ def product_offers(store, item):
     if store.sale_tag and store.sale_tag not in {str(t).lower() for t in (item.get("tags") or [])}:
         return []
     category = category_for(item)
+    if store.domain in ("www.puravidabracelets.com", "www.linjer.co") and category != "jewelry":
+        return []
     brand = store.own_brand or str(item.get("vendor") or "").strip()
     if not category or not brand or brand.lower() in {"vendor", "unknown", "no brand", "unbranded", "default vendor"}:
         return []
@@ -362,6 +404,8 @@ def product_offers(store, item):
     size_positions = {i for i, opt in options.items() if re.search(r"size|サイズ|사이즈|talla|taille|größe", opt["name"], re.I)}
     model_name, group_id, title_color = model_info(store, item, brand)
     gender = audience_for(item)
+    if not gender and store.domain == "www.nicandzoe.com" and category == "clothing":
+        gender = "women"
     base_attributes = shop_attributes(item, store.domain)
     article = ""
     if store.domain == "hyeinseo.com":
@@ -370,7 +414,7 @@ def product_offers(store, item):
             group_id = identity(store.domain, brand, model_name, family)
             base_attributes["Артикул"] = article
     option_labels = {"color":"Цвет", "colour":"Цвет", "カラー":"Цвет", "metal":"Материал",
-                     "material":"Материал", "style":"Исполнение", "length":"Длина", "option":"Вариант", "width":"Ширина"}
+                     "material":"Материал", "style":"Исполнение", "length":"Длина", "option":"Вариант", "width":"Ширина", "fit":"Посадка"}
     various_looks = any(i not in size_positions and len(o.get("values", [])) > 1 for i,o in options.items())
     looks = {tuple(v.get(f"option{i}") for i in (1, 2, 3) if i not in size_positions)
              for v in item.get("variants", [])}
@@ -394,6 +438,8 @@ def product_offers(store, item):
             attributes["Цвет"] = title_color
         for idx in (1, 2, 3):
             value = unescape(str(v.get(f"option{idx}") or "")).strip()
+            if options.get(idx, {}).get("name", "").lower() == "color code":
+                continue
             if not value or value.lower() in {"default title", "-", title.lower()}:
                 continue
             (sizes if idx in size_positions else choices).append(value)
@@ -435,6 +481,8 @@ def product_offers(store, item):
         group["id"] = identity(store.domain, item["id"], choices, tier)
         if gender:
             group["gender"] = gender
+        if item.get("product_type"):
+            group["productType"] = plain(str(item["product_type"]))[:100]
         group["sourceUrl"] = next(iter(group["variantUrls"].values()))
         group["imageScope"] = "variant" if group["image"] or not various_looks else "model"
         group["image"] = group["image"] or default_image
@@ -461,8 +509,15 @@ def sixpm_offers(client, store):
     if not links:
         raise ValueError("no product links in public 6pm feed")
     rows = []
-    for path in list(links.values())[:8]:
-        page = client.read(path)
+    for path in list(links.values())[:24]:
+        try:
+            page = client.read(path)
+        except HTTPError as err:
+            if err.code in (404, 410):
+                continue
+            if rows and err.code in (429, 503):
+                break
+            raise
         marker = "window.__INITIAL_STATE__ = "
         if marker not in page:
             raise ValueError("6pm page data format changed")
@@ -592,6 +647,62 @@ def barnnet_offers(client, store):
     return rows
 
 
+def read_collection(client, store, report):
+    pages = 10 if not store.channel else MAX_PAGES
+    paths = ["/products.json"]
+    if store.sale_collection:
+        paths.insert(0, "/collections/"+quote(store.sale_collection, safe="-")+"/products.json")
+    items, visited = {}, set()
+    for endpoint in paths:
+        for page in range(1, pages + 1):
+            path = endpoint + f"?limit={PAGE_SIZE}" + (f"&page={page}" if page > 1 else "")
+            try:
+                products = json.loads(client.read(path))["products"]
+                if not isinstance(products, list):
+                    raise ValueError("invalid products feed")
+            except (OSError, ValueError, KeyError) as err:
+                # Keep only variants verified in this run. Never use stale stock on failure.
+                if isinstance(err, HTTPError) and err.code in (403, 429):
+                    if not items:
+                        raise
+                    report["partial"] = True
+                    return items
+                if not items and endpoint == "/products.json":
+                    raise
+                report["partial"] = True
+                break
+            report["pages"] = report.get("pages", 0) + 1
+            added = 0
+            for product in products:
+                if product["id"] in visited:
+                    continue
+                visited.add(product["id"])
+                added += 1
+                for offer in product_offers(store, product):
+                    items[offer["id"]] = offer
+            if len(products) < PAGE_SIZE or (page > 1 and not added):
+                break
+    return items
+
+
+def choose_models(ranked, limit):
+    # Cover each department, product type and brand before taking deeper cuts.
+    slots = {}
+    tiers = {}
+    for offer in ranked:
+        key = offer["groupId"]
+        if key in tiers:
+            continue
+        group = (offer["brand"].casefold(), offer["category"], offer.get("gender"), offer.get("productType"))
+        tiers[key] = slots.get(group, 0)
+        slots[group] = tiers[key] + 1
+    if len(tiers) <= limit:
+        return set(tiers)
+    top = list(tiers)[:limit//2]
+    rest = sorted(list(tiers)[len(top):], key=tiers.get)
+    return set(top + rest[:limit-len(top)])
+
+
 def collect_store(store):
     report = dict(store=store.name, region=store.region, count=0, ok=False)
     try:
@@ -606,26 +717,14 @@ def collect_store(store):
         metadata = json.loads(client.read("/meta.json", 1_000_000))
         if (metadata.get("domain"), metadata.get("country"), metadata.get("currency")) != (store.domain, store.country, store.currency):
             raise ValueError("store market or currency has changed")
-        items = {}
-        pages = 4 if store.domain in {"www.asphaltgold.com", "slamjam.com", "undefeated.com"} else MAX_PAGES
-        for page in range(1, pages + 1):
-            path = f"/products.json?limit={PAGE_SIZE}" + (f"&page={page}" if page > 1 else "")
-            products = json.loads(client.read(path))["products"]
-            if not isinstance(products, list):
-                raise ValueError("invalid products feed")
-            for product in products:
-                for offer in product_offers(store, product):
-                    items[offer["id"]] = offer
-            if len(products) < PAGE_SIZE:
-                break
+        items = read_collection(client, store, report)
         # Budget models, not colours: every discounted variant of a selected model survives.
         ranked = sorted(items.values(), key=lambda offer: (offer["price"] / offer["originalPrice"], -len(offer["sizes"])))
-        limit = 400 if store.channel else 60
-        picked = set(list(dict.fromkeys(offer["groupId"] for offer in ranked))[:limit])
+        picked = choose_models(ranked, 500 if store.channel else 600)
         if not store.channel:
             for brand in ("nike", "adidas"):
                 matching = (r["groupId"] for r in ranked if r["brand"].strip().casefold() == brand)
-                picked.update(list(dict.fromkeys(matching))[:80])
+                picked.update(list(dict.fromkeys(matching))[:180])
         values = [offer for offer in ranked if offer["groupId"] in picked]
         # Shared banners and fit charts sometimes appear in every product's photo list.
         owners = {}
@@ -645,7 +744,7 @@ def collect_store(store):
 
 def collect():
     offers, reports = [], []
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         for store, (rows, status) in zip(STORES, pool.map(collect_store, STORES)):
             if store.channel:
                 for row in rows:

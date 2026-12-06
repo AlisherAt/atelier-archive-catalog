@@ -56,7 +56,7 @@ def build(offers, reports, rates, now):
         raise ValueError("Partial source failure and no qualifying offers")
     ordered = sorted(products.values(), key=lambda row: (-row["saving"], row["priceKzt"], row["id"]))
     return {"version": 1, "updatedAt": now.isoformat(), "rates": valid_rates,
-            "sources": [{k: r[k] for k in ("store","region","count","ok") if k in r} for r in reports],
+            "sources": [{k: r[k] for k in ("store","region","count","ok","partial","pages") if k in r} for r in reports],
             "products": ordered, "brandReferences": list(references.values())}
 
 

@@ -34,9 +34,14 @@ def collect_adidas(client, store):
     if (metadata.get("domain"), metadata.get("country"), metadata.get("currency")) != (store.domain, "US", "USD"):
         raise ValueError("Unexpected adidas storefront market")
     offers = {}
-    for page in (1, 2):
+    for page in range(1, 6):
         path = "/products.json?limit=250" + (f"&page={page}" if page > 1 else "")
-        products = json.loads(client.read(path))["products"]
+        try:
+            products = json.loads(client.read(path))["products"]
+        except (OSError, ValueError, KeyError):
+            if offers:
+                break
+            raise
         if not isinstance(products, list):
             raise ValueError("Invalid adidas product feed")
         for product in products:
@@ -127,12 +132,14 @@ def collect_rakuten(client, store):
     if not links:
         raise ValueError("No items on adidas Japan's Rakuten Fashion sale page")
     offers = []
-    for item_id in list(dict.fromkeys(links))[:12]:
+    for item_id in list(dict.fromkeys(links))[:36]:
         try:
             page = client.read("/item/"+item_id+"/")
         except HTTPError as error:
             if error.code in {404, 410}:
                 continue
+            if offers and error.code in {403, 429, 503}:
+                break
             raise
         offers.extend(rakuten_rows(page, item_id, store))
     return offers
